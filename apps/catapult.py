@@ -325,6 +325,8 @@ def _(BUDGET, editor, pd):
         nb = None
     else:
         _raw = editor.value.reset_index(drop=True)
+        # The table widget lets students add blank rows; those are not experiments, so ignore them.
+        _raw = _raw[_raw["experiment"].notna() & _raw["projectile"].notna()].reset_index(drop=True)
         _dist = pd.to_numeric(_raw["distance"], errors="coerce")
         _typed = _raw["distance"].notna() & (_raw["distance"].astype(str).str.strip() != "")
         _bad = _typed & (_dist.isna() | (_dist < 0))
@@ -356,7 +358,8 @@ def _(fit_gp, init_done, nb, score_grid):
         gp = None
         scores = None
     else:
-        _train = nb[nb["ok"]]
+        # Confirmation runs verify the model, so they are not used to train it.
+        _train = nb[nb["ok"] & (nb["phase"] != "confirmation")]
         gp = fit_gp(_train, _train["dist"])
         scores = score_grid(gp, float(_train["dist"].min()))
     return gp, scores
@@ -370,7 +373,8 @@ def _(fit_gp, init_done, nb, score_grid):
 @app.cell
 def _(editor, pd, set_lab, virtual_catapult):
     def current_table():
-        return editor.value.reset_index(drop=True)
+        df = editor.value.reset_index(drop=True)
+        return df[df["experiment"].notna() & df["projectile"].notna()].reset_index(drop=True)
 
     def record(experiment, value):
         """Write a measured distance into the notebook."""
@@ -408,11 +412,19 @@ def _(editor, pd, set_lab, virtual_catapult):
                 )
         set_lab(df)
 
-    return append_experiments, fill_virtual, record
+    def remove_last_unmeasured():
+        """Take the most recently planned experiment that has no distance back out of the plan."""
+        df = current_table()
+        d = pd.to_numeric(df["distance"], errors="coerce")
+        waiting = df.index[d.isna() & (df["phase"] != "initial design")]
+        if len(waiting):
+            set_lab(df.drop(waiting[-1]).reset_index(drop=True))
+
+    return append_experiments, fill_virtual, record, remove_last_unmeasured
 
 
 @app.cell
-def _(fill_virtual, mo, pending, record):
+def _(fill_virtual, mo, pending, record, remove_last_unmeasured):
     # The "record a distance" box for the experiment that is waiting on a measurement.
     def _check(text):
         try:
@@ -435,7 +447,11 @@ def _(fill_virtual, mo, pending, record):
         label="Run every pending experiment on the virtual catapult",
         on_click=lambda _: fill_virtual(),
     )
-    return dist_form, virtual_all_button, virtual_one_button
+    undo_button = mo.ui.button(
+        label="Take the last planned experiment back out of the plan",
+        on_click=lambda _: remove_last_unmeasured(),
+    )
+    return dist_form, undo_button, virtual_all_button, virtual_one_button
 
 
 @app.cell
@@ -463,6 +479,7 @@ def _(confirm_reset, io, mo, pd, set_lab):
 @app.cell
 def _(
     BUDGET,
+    COLUMNS,
     best_obs,
     confirm_reset,
     editor,
@@ -504,7 +521,7 @@ def _(
         )
     _save = [
         mo.download(
-            data=lambda: editor.value.to_csv(index=False).encode(),
+            data=nb[COLUMNS].to_csv(index=False).encode() if nb is not None else b"",
             filename="catapult_lab_notebook.csv",
             mimetype="text/csv",
             label="Download lab notebook (.csv)",
@@ -546,7 +563,7 @@ def _(
 
 
 @app.cell
-def _(dist_form, gp, mo, pending, predict_point, virtual_one_button):
+def _(dist_form, gp, mo, pending, predict_point, undo_button, virtual_one_button):
     # The box shown for the experiment that is waiting on a measurement (in whichever phase it belongs to).
     if pending is None:
         pending_box = None
@@ -565,7 +582,14 @@ def _(dist_form, gp, mo, pending, predict_point, virtual_one_button):
                         f"and enter it here." + _expect
                     ),
                     dist_form,
-                    mo.accordion({"No catapult? Simulate it": virtual_one_button}),
+                    mo.accordion(
+                        {"No catapult? Simulate it": virtual_one_button}
+                        | (
+                            {"Changed your mind? Remove this experiment from the plan": undo_button}
+                            if pending["phase"] != "initial design"
+                            else {}
+                        )
+                    ),
                 ]
             ),
             kind="warn",
@@ -869,16 +893,19 @@ def _(N_CONFIRM, append_experiments, best_settings, core_done, mo, nb):
 @app.cell
 def _(
     BUDGET,
+    COLUMNS,
     N_CONFIRM,
     best_settings,
     confirm_button,
     core_done,
+    gp,
     mo,
     n_core,
     nb,
     notebook_panel,
     pending,
     pending_box,
+    predict_point,
     progress_plot,
 ):
     _intro = mo.md(
@@ -924,13 +951,34 @@ def _(
         if len(_conf):
             _m = float(_conf["dist"].mean())
             _s = float(_conf["dist"].std(ddof=1)) if len(_conf) > 1 else float("nan")
+            _mu, _sd = predict_point(gp, _p, _a, _b)
+            _verdict = (
+                "within the model's uncertainty, so the model is verified"
+                if abs(_m - _mu) <= 2 * max(_sd, 1e-9) + (_s if _s == _s else 0)
+                else "outside the model's uncertainty, so the model has not been verified"
+            )
             _parts.append(
                 mo.md(
                     f"**{len(_conf)} of {N_CONFIRM} confirmation runs recorded.**  \n"
                     f"Mean distance from the target: **{_m:.1f}**"
                     + (f", standard deviation: **{_s:.1f}**" if len(_conf) > 1 else "")
-                    + "."
+                    + f".  \nThe model predicted **{_mu:.1f}** (± {_sd:.1f}); the measured mean is {_verdict}."
                 )
+            )
+            _report = (
+                "# Catapult activity report\n\n"
+                f"Final best experiment: {_p}, {_b} rubber band(s), draw angle {_a} degrees.\n\n"
+                f"Model prediction: {_mu:.1f} (+/- {_sd:.1f})\n\n"
+                f"Confirmation runs ({len(_conf)}): "
+                + ", ".join(f"{v:.1f}" for v in _conf["dist"])
+                + f"\n\nMean: {_m:.1f}"
+                + (f"\n\nStandard deviation: {_s:.1f}" if len(_conf) > 1 else "")
+                + "\n\n## Lab notebook (CSV)\n\n```\n"
+                + nb[COLUMNS].to_csv(index=False)
+                + "```\n"
+            )
+            _parts.append(
+                mo.download(data=_report.encode(), filename="catapult_report.md", mimetype="text/markdown", label="Download report (.md)")
             )
         if progress_plot is not None:
             _parts += [mo.md("#### Progress\nLower is better."), mo.ui.plotly(progress_plot)]
@@ -987,7 +1035,17 @@ def _(mo):
 
 
 @app.cell
-def _(loop_figure, mo, nav, status, view_confirm, view_guided, view_init):
+def _(mo):
+    # Where to see the code: a link on the published site, a command when running locally.
+    if type(mo.notebook_location()).__name__ == "URLPath":
+        code_note = "Want to see the code? Open the [editable version](./edit/) in a new tab."
+    else:
+        code_note = "Want to see the code? Run `marimo edit apps/catapult.py`, or open the editable version on the published site."
+    return (code_note,)
+
+
+@app.cell
+def _(code_note, loop_figure, mo, nav, status, view_confirm, view_guided, view_init):
     _views = {
         "1. Initializing": view_init,
         "2. Model-guided runs": view_guided,
@@ -1001,7 +1059,7 @@ def _(loop_figure, mo, nav, status, view_confirm, view_guided, view_init):
                 "experiment, and hands the experimental design to a Level 1 system. **You are the Level 1 system**: you "
                 "schedule, compile and run each experiment on the catapult, process the raw measurement into a distance from "
                 "the target, and return that data to the agent. The goal is to find the best catapult settings in only "
-                "**12 experiments**. Want to see the code? Open the [editable version](./edit/) in a new tab."
+                "**12 experiments**. " + code_note
             ),
             mo.accordion({"Where this sits in the autonomous science loop": loop_figure}),
             status,
