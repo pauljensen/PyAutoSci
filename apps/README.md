@@ -5,13 +5,16 @@ Browser-based versions of the PyAutoSci activities, written as [Marimo](https://
 
 ## `catapult.py`
 
-Guided experimentation with a Gaussian Process model and a 12-run budget:
+Guided experimentation with a Gaussian Process model and a 12-experiment budget. It covers the Level 2 loop of the
+autonomous-science framework (training, planning, experimental design); the student plays the Level 1 system that
+executes each experiment and returns the data. The page has three phases, and the **lab notebook** (an editable table of
+experiments and measured distances, saved and restored as CSV) is available in every one:
 
-1. **Design**: compare LHS / Maximin / Random initial designs in rotatable 3D plots.
-2. **Lab notebook**: an editable table of runs and measured distances, saved/restored as CSV.
-3. **Next run**: interactive heatmaps for the Exploit / Explore / Expected-Improvement policies, a suggested
-   run (or your own), and a box to record each measurement.
-4. **Results**: progress plot, the model's best experiment, and 3 confirmation runs with mean and SD.
+1. **Initializing**: defining the problem and model, then comparing LHS / Maximin / Random experimental designs
+   (scored by minimum distance) in rotatable 3D plots.
+2. **Model-guided runs**: heatmaps for the Exploitation / Exploration / Expected improvement policies, the proposed
+   experiment (or your own), a progress plot, and a box to record each measurement.
+3. **Confirmation runs**: verify the model's best experiment with 3 replicates (mean and SD).
 
 A **virtual catapult** (simulated physics + noise) is built in for practice, demos, or when the hardware
 isn't available. The real catapult just replaces it by typing in measured distances.
