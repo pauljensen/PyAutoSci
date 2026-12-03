@@ -2,7 +2,7 @@
 Python library for demonstrating Automated Science concepts. 
 
 
-*Interactive browser apps (no install; hosted on GitHub Pages once enabled)*
+*Interactive browser apps (no install; hosted on GitHub Pages once enabled; see [apps/](apps/README.md))*
 
 [catapult activity (new, interactive)](https://pauljensen.github.io/PyAutoSci/catapult/) · [view/edit the code](https://pauljensen.github.io/PyAutoSci/catapult/edit/)
 
