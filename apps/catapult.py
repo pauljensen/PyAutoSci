@@ -250,42 +250,36 @@ def _(mo):
 
 
 @app.cell
-def _(inspect, mo, textwrap):
-    def show_code(call_code, *functions, label="Show the code for this step"):
-        """An expandable panel: the calls for this step (with your real values) and the functions behind them."""
-        parts = [mo.md(f"```python\n{call_code.strip()}\n```")]
-        sources = []
-        for f in functions:
-            try:
-                sources.append(f if isinstance(f, str) else textwrap.dedent(inspect.getsource(f)))
-            except (OSError, TypeError):  # source is not available in this environment
-                pass
-        if sources:
-            parts.append(
-                mo.accordion({"Inside the functions this step calls": mo.md("```python\n" + "\n\n".join(sources).strip() + "\n```")})
-            )
-        return mo.accordion({label: mo.vstack(parts)})
-
+def _(inspect, mo, show_fn, show_py, textwrap):
     def step_card(number, title, body, code=None, functions=()):
-        """One numbered step: the interface for it and, directly underneath, the Python that does it."""
+        """One numbered step: the interface for it and, if the switches are on, the Python that does it right underneath."""
         badge = (
             '<span style="background:#2563eb;color:#fff;padding:2px 10px;border-radius:10px;'
             f'font-size:12px;font-weight:600;letter-spacing:.04em">STEP {number}</span>'
         )
         parts = [mo.md(f"{badge}&nbsp; **{title}**"), *body]
-        if code:
-            parts.append(show_code(code, *functions, label=f"Show the Python for Step {number}"))
+        if code and show_py.value:
+            parts.append(mo.md(f"<small>Python for Step {number}</small>\n```python\n{code.strip()}\n```"))
+            if functions and show_fn.value:
+                sources = []
+                for f in functions:
+                    try:
+                        sources.append(f if isinstance(f, str) else textwrap.dedent(inspect.getsource(f)))
+                    except (OSError, TypeError):  # source is not available in this environment
+                        pass
+                if sources:
+                    parts.append(mo.md("<small>The functions this step calls</small>\n```python\n" + "\n\n".join(sources).strip() + "\n```"))
         return mo.vstack(parts, gap=1).style(
             {
                 "border": "1px solid rgba(128,128,128,.35)",
                 "border-left": "4px solid #2563eb",
                 "border-radius": "8px",
                 "padding": "12px 16px",
-                "margin": "10px 0",
+                "margin": "6px 0",
             }
         )
 
-    return show_code, step_card
+    return (step_card,)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -309,7 +303,10 @@ def _(mo):
         label="**Policy used for planning the next experiment**",
     )
     confirm_reset = mo.ui.checkbox(label="Yes, erase my notebook")
-    return choice, confirm_reset, policy, seed
+    # Two page-wide switches: the Python for every step, and the functions behind it. They stay put while the page updates.
+    show_py = mo.ui.switch(label="Show the Python for each step")
+    show_fn = mo.ui.switch(label="Include the functions each step calls")
+    return choice, confirm_reset, policy, seed, show_fn, show_py
 
 
 @app.cell
@@ -323,7 +320,19 @@ def _(mo):
 def _(PHASES, get_phase, mo, set_phase):
     # The phase selector only rebuilds when the phase itself changes, so it keeps its place while the page updates.
     nav = mo.ui.tabs({name: mo.md("") for name in PHASES}, value=get_phase(), on_change=set_phase)
+
     return (nav,)
+
+
+@app.cell
+def _(PHASES, get_phase, mo, set_phase):
+    # Stable Back / Next buttons, created once in their own cell (a state setter never reruns the cell that calls it).
+    def _step(delta):
+        return lambda _: set_phase(PHASES[min(max(PHASES.index(get_phase()) + delta, 0), len(PHASES) - 1)])
+
+    back_btn = mo.ui.button(label="Back", on_click=_step(-1))
+    next_btn = mo.ui.button(label="Next", kind="success", on_click=_step(1))
+    return back_btn, next_btn
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -378,76 +387,6 @@ def _(chosen, choice, mo, set_lab):
         on_click=lambda _: set_lab(chosen),
     )
     return (adopt_button,)
-
-
-@app.cell
-def _(FACTORSET_SOURCE, adopt_button, chosen, choice, create_design, design_tabs, latin_hypercube, make_designs, min_distance, mo, seed, step_card, to_settings):
-    _var = {"LHS": "X_LHS", "Maximin": "X_maximin", "Random": "X_random"}[choice.value]
-    design_section = mo.vstack(
-        [
-            mo.md("### Initializing: defining the model"),
-            step_card(
-                1,
-                "Define the problem and the factors",
-                [
-                    mo.md(
-                        "**Problem.** Choose the *projectile*, number of *rubber bands* and *draw angle* that make the ball "
-                        "land as close to the target as possible, using only 12 experiments.\n\n"
-                        "**Model.** A Gaussian process relates those three factors to the distance from the target. Before any "
-                        "data exist it is uninformative: every setting is equally uncertain. It has to be trained, and training "
-                        "needs data."
-                    )
-                ],
-                code='''
-factors = FactorSet()
-factors.add_categorical(name="projectile", levels=["pingpong", "whiffle"])
-factors.add_continuous(name="draw_angle", minimum=20, maximum=120)
-factors.add_ordinal(name="rubber_bands", levels=[1, 2, 3])
-''',
-                functions=(FACTORSET_SOURCE,),
-            ),
-            step_card(
-                2,
-                "Create and compare initial designs",
-                [
-                    mo.md(
-                        "With no trained model to plan from, the first 6 experiments are chosen to cover the factor space. "
-                        "The **minimum distance** of a design is the smallest distance between any two of its experiments "
-                        "(in the scaled factor space); a larger minimum distance means fewer near-duplicate experiments. "
-                        "Drag a plot to rotate it."
-                    ),
-                    seed,
-                    design_tabs,
-                ],
-                code=f'''
-n = 6
-X_LHS = create_design("LHS", factors, n, seed={seed.value})
-X_maximin = create_design("Maximin", factors, n, seed={seed.value})
-X_random = create_design("Random", factors, n, seed={seed.value})
-''',
-                functions=(create_design, make_designs, to_settings, latin_hypercube, min_distance),
-            ),
-            step_card(
-                3,
-                "Choose a design",
-                [
-                    choice,
-                    mo.md(f"**The 6 experiments of the {choice.value} design**"),
-                    mo.ui.table(chosen, selection=None, pagination=False),
-                    adopt_button,
-                    mo.callout(
-                        mo.md(
-                            "Adopting a design **replaces** the lab notebook, so do this once. "
-                            "Then run the experiments as the Level 1 system and record the data in Step 4."
-                        ),
-                        kind="warn",
-                    ),
-                ],
-                code=f"X = {_var}   # the design you chose\nX",
-            ),
-        ]
-    )
-    return (design_section,)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -743,57 +682,6 @@ def _(dist_form, gp, mo, pending, predict_point, undo_button, virtual_one_button
     return (pending_box,)
 
 
-@app.cell
-def _(encode, fit_gp, init_done, mo, nb, notebook_panel, pending, pending_box, step_card, train_model):
-    # Steps 4 and 5 of phase 1: record the distances, then train the model on them.
-    if nb is None:
-        _ys, _n_ok = [], 0
-    else:
-        _d = nb[nb["phase"] == "initial design"]
-        _ys = [float(v) for v in _d.loc[_d["ok"], "dist"]]
-    _box = pending_box if (pending is not None and pending["phase"] == "initial design") else mo.md("")
-    record_card = step_card(
-        4,
-        "Run the experiments and record the distances",
-        [_box, notebook_panel],
-        code=f"""
-# one distance from the target for each experiment of X, in order (from your lab notebook)
-y = {_ys}   # {len(_ys)} of 6 recorded
-""",
-    )
-    if nb is None or not init_done:
-        train_card = step_card(
-            5,
-            "Train the model",
-            [mo.callout(mo.md("This step unlocks when all 6 initial distances are recorded."), kind="neutral")],
-        )
-    else:
-        _d = nb[nb["phase"] == "initial design"]
-        train_card = step_card(
-            5,
-            "Train the model",
-            [mo.md("All 6 distances are recorded, so the Level 2 agent can **train** the Gaussian Process on them.")],
-            code=f"""
-X = pd.DataFrame({{
-    "projectile":   {list(_d["projectile"])},
-    "draw_angle":   {[int(v) for v in _d["draw_angle"]]},
-    "rubber_bands": {[int(v) for v in _d["rubber_bands"]]},
-}})
-y = {[float(v) for v in _d["dist"]]}
-
-gp = train_model(X, y, factors)
-""",
-            functions=(train_model, fit_gp, encode),
-        )
-    return record_card, train_card
-
-
-@app.cell
-def _(design_section, mo, record_card, train_card):
-    view_init = mo.vstack([design_section, record_card, train_card])
-    return (view_init,)
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Phase 2: model-guided runs (training -> planning -> experimental design)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -970,148 +858,6 @@ def _(go, nb, np):
     return (progress_plot,)
 
 
-@app.cell
-def _(
-    BUDGET,
-    core_done,
-    custom_card,
-    encode,
-    fit_gp,
-    heat_fig,
-    init_done,
-    mo,
-    n_core,
-    nb,
-    notebook_panel,
-    pending,
-    pending_box,
-    plan_next_experiment,
-    policy,
-    progress_plot,
-    queue_button,
-    remaining,
-    score_grid,
-    step_card,
-    suggestion,
-    train_model,
-    update_model,
-):
-    _blurbs = {
-        "Exploitation": "Proposes the setting the model *predicts* will land closest to the target. Effective once the model is good, but it can get stuck near what it already knows.",
-        "Exploration": "Proposes the setting the model is *least certain about*. Effective for learning the whole factor space, but it does not try to hit the target.",
-        "EI": "**Expected improvement** balances both: it favors settings that are predicted to beat the best distance so far, or that are uncertain enough that they might.",
-    }
-    _intro = mo.md(
-        r"""
-        ### Model-guided runs: training, planning, experimental design
-
-        The Level 2 agent **trains** the model on all the processed data in the lab notebook, then **plans**: a policy scores
-        every possible experiment and the highest-scoring one becomes the next entry in the experimental design.
-        You execute it as the Level 1 system and return the data, and the loop repeats until the budget of 12 experiments is spent.
-        Each numbered step below shows the Python that does it.
-        """
-    )
-    if nb is None or not init_done:
-        view_guided = mo.vstack(
-            [
-                _intro,
-                mo.callout(
-                    mo.md("The model can be trained once all 6 initial experiments have recorded distances (see **1. Initializing**)."),
-                    kind="neutral",
-                ),
-                notebook_panel,
-            ]
-        )
-    else:
-        _n = int((nb["ok"] & (nb["phase"] != "confirmation")).sum())
-        _k = max(n_core - 6, 0) + 1
-        _done = nb[nb["ok"] & (nb["phase"] == "model-guided")]
-
-        # Step 1: heat maps of what the trained model thinks
-        _s1 = step_card(
-            1,
-            "Plot the heat maps",
-            [
-                mo.md(
-                    "The trained model scores every possible experiment. White circles are completed experiments "
-                    "(numbered); the black diamond is the policy's proposal. Choose a policy to see its map."
-                ),
-                policy,
-                mo.callout(mo.md(_blurbs[policy.value]), kind="info"),
-                mo.ui.plotly(heat_fig),
-            ],
-            code=f"""
-# gp is trained on the {_n} experiments recorded so far
-scores = score_grid(gp, y_best=min(y))
-scores["Exploitation"]   # predicted distance for every setting (lower is better)
-scores["Exploration"]    # the model's uncertainty (standard deviation)
-scores["EI"]             # expected improvement over the best distance so far
-""",
-            functions=(score_grid, encode),
-        )
-
-        # Step 2: plan the next experiment with the chosen policy
-        if pending is not None and pending["phase"] == "model-guided":
-            _body2 = [mo.callout(mo.md(f"Experiment {int(pending['experiment'])} was planned. Run it and record its distance in Step 3."), kind="success")]
-        elif pending is not None:
-            _body2 = [mo.callout(mo.md(f"Experiment {int(pending['experiment'])} still needs data (see its phase tab or the lab notebook)."), kind="warn")]
-        elif n_core >= BUDGET:
-            _body2 = [mo.callout(mo.md("**The budget of 12 experiments is spent.** Continue with **3. Confirmation runs**."), kind="success")]
-        else:
-            _body2 = [
-                mo.md(
-                    f"**Proposed experiment {n_core + 1}:** {suggestion['projectile']}, **{suggestion['rubber_bands']}** "
-                    f"rubber band(s), draw angle **{suggestion['draw_angle']}°**. The model predicts a distance of "
-                    f"**{suggestion['mu']:.1f}** (± {suggestion['sd']:.1f}). {remaining} experiment(s) left in the budget."
-                ),
-                queue_button,
-                mo.accordion({"Or override the policy and choose my own experiment": custom_card}),
-            ]
-        _s2 = step_card(
-            2,
-            "Select a policy and plan the next experiment",
-            _body2,
-            code=f"""
-# Iteration {_k}
-policy = "{policy.value}"   # "Exploitation", "Exploration" or "EI"
-X_new, obj_val = plan_next_experiment(gp, factors, policy)
-X_new     # -> {suggestion["projectile"]}, {suggestion["draw_angle"]} degrees, {suggestion["rubber_bands"]} rubber band(s)
-obj_val   # -> {suggestion["score"]:.3f}
-""",
-            functions=(plan_next_experiment, score_grid),
-        )
-
-        # Step 3: record the measurement
-        if pending is not None and pending["phase"] == "model-guided":
-            _body3 = [pending_box]
-        else:
-            _body3 = [mo.callout(mo.md("Add an experiment to the plan in Step 2, then run it on the catapult and record the distance here."), kind="neutral")]
-        _last = f"y_new = {float(_done['dist'].iloc[-1])}   # experiment {int(_done['experiment'].iloc[-1])}, from your lab notebook" if len(_done) else "y_new = ...   # the distance you measure"
-        _s3 = step_card(3, "Run it and record the distance", _body3, code=f"# run X_new on the catapult and measure the distance from the target\n{_last}")
-
-        # Step 4: the model is updated
-        _s4 = step_card(
-            4,
-            "Update the model",
-            [mo.md("Recording a distance retrains the model on every experiment so far, and the loop returns to Step 1.")],
-            code="gp = update_model(gp, X_new, y_new, factors)",
-            functions=(update_model, train_model, fit_gp, encode),
-        )
-        view_guided = mo.vstack(
-            [
-                _intro,
-                _s1,
-                _s2,
-                _s3,
-                _s4,
-                mo.md("#### Progress\nLower is better. The dotted line is the best distance found so far."),
-                mo.ui.plotly(progress_plot),
-                notebook_panel,
-            ]
-        )
-    return (view_guided,)
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Phase 3: confirmation runs (verifying the best experiment)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1139,132 +885,6 @@ def _(N_CONFIRM, append_experiments, best_settings, core_done, mo, nb):
         on_click=lambda _: append_experiments(*best_settings, "confirmation", "final best", count=N_CONFIRM),
     )
     return (confirm_button,)
-
-
-@app.cell
-def _(
-    BUDGET,
-    COLUMNS,
-    N_CONFIRM,
-    best_settings,
-    confirm_button,
-    core_done,
-    gp,
-    mo,
-    n_core,
-    nb,
-    notebook_panel,
-    np,
-    pending,
-    pending_box,
-    plan_next_experiment,
-    predict_point,
-    progress_plot,
-    step_card,
-):
-    _intro = mo.md(
-        r"""
-        ### Confirmation runs: verifying
-
-        Once the budget is spent, the model's best prediction is the **final best experiment**. A model can be wrong, so we
-        **verify** it: repeat that experiment several times and compare the processed data with what the model predicted.
-        The spread of the replicates also shows how repeatable the catapult is.
-        """
-    )
-    if nb is None or best_settings is None:
-        view_confirm = mo.vstack(
-            [
-                _intro,
-                mo.callout(mo.md("Confirmation runs become available after the model-guided runs."), kind="neutral"),
-                notebook_panel,
-            ]
-        )
-    else:
-        _p, _a, _b = best_settings
-        _all_conf = nb[nb["phase"] == "confirmation"]
-        _conf = _all_conf[_all_conf["ok"]]
-        _y = [float(v) for v in _conf["dist"]]
-
-        _s1 = step_card(
-            1,
-            "Find the model's best experiment",
-            [
-                mo.md(
-                    ("**Final best experiment:** " if core_done else "**The model's current best experiment:** ")
-                    + f"{_p}, **{_b}** rubber band(s), draw angle **{_a}°**. "
-                    + ("" if core_done else f"_(Tentative: {BUDGET - n_core} experiment(s) are still left in the budget.)_")
-                )
-            ],
-            code=f"""
-policy = "Exploitation"
-X_best, obj_val = plan_next_experiment(gp, factors, policy)
-X_best   # -> {_p}, {_a} degrees, {_b} rubber band(s)
-""",
-            functions=(plan_next_experiment,),
-        )
-
-        if not core_done:
-            _body2 = [mo.callout(mo.md("Confirmation runs unlock when all 12 experiments of the first two phases have recorded distances."), kind="neutral")]
-        else:
-            _body2 = [confirm_button]
-            if pending is not None and pending["phase"] == "confirmation":
-                _body2.append(pending_box)
-        _s2 = step_card(
-            2,
-            f"Perform the best experiment {N_CONFIRM} times and record the distances",
-            _body2,
-            code=f"""
-# run X_best {N_CONFIRM} times on the catapult and record each distance
-y_best = {_y}   # {len(_y)} of {N_CONFIRM} recorded
-""",
-        )
-
-        _body3 = [mo.callout(mo.md("Record the confirmation runs in Step 2 first."), kind="neutral")]
-        if len(_conf):
-            _m = float(_conf["dist"].mean())
-            _s = float(_conf["dist"].std(ddof=1)) if len(_conf) > 1 else float("nan")
-            _mu, _sd = predict_point(gp, _p, _a, _b)
-            _verdict = (
-                "within the model's uncertainty, so the model is verified"
-                if abs(_m - _mu) <= 2 * max(_sd, 1e-9) + (_s if _s == _s else 0)
-                else "outside the model's uncertainty, so the model has not been verified"
-            )
-            _report = (
-                "# Catapult activity report\n\n"
-                f"Final best experiment: {_p}, {_b} rubber band(s), draw angle {_a} degrees.\n\n"
-                f"Model prediction: {_mu:.1f} (+/- {_sd:.1f})\n\n"
-                f"Confirmation runs ({len(_conf)}): "
-                + ", ".join(f"{v:.1f}" for v in _conf["dist"])
-                + f"\n\nMean: {_m:.1f}"
-                + (f"\n\nStandard deviation: {_s:.1f}" if len(_conf) > 1 else "")
-                + "\n\n## Lab notebook (CSV)\n\n```\n"
-                + nb[COLUMNS].to_csv(index=False)
-                + "```\n"
-            )
-            _body3 = [
-                mo.md(
-                    f"**{len(_conf)} of {N_CONFIRM} confirmation runs recorded.**  \n"
-                    f"Mean distance from the target: **{_m:.1f}**"
-                    + (f", standard deviation: **{_s:.1f}**" if len(_conf) > 1 else "")
-                    + f".  \nThe model predicted **{_mu:.1f}** (± {_sd:.1f}); the measured mean is {_verdict}."
-                ),
-                mo.download(data=_report.encode(), filename="catapult_report.md", mimetype="text/markdown", label="Download report (.md)"),
-            ]
-        _s3 = step_card(
-            3,
-            "Calculate the mean and standard deviation",
-            _body3,
-            code=f"""
-np.mean(y_best)          # -> {f"{float(np.mean(_y)):.1f}" if _y else "n/a"}
-np.std(y_best, ddof=1)   # -> {f"{float(np.std(_y, ddof=1)):.1f}" if len(_y) > 1 else "n/a"}
-""",
-        )
-        _parts = [_intro, _s1, _s2, _s3]
-        if progress_plot is not None:
-            _parts += [mo.md("#### Progress\nLower is better."), mo.ui.plotly(progress_plot)]
-        _parts.append(notebook_panel)
-        view_confirm = mo.vstack(_parts)
-    return (view_confirm,)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1297,7 +917,7 @@ def _(BUDGET, core_done, best_obs, init_done, mo, n_core, n_done, nb, pending):
         justify="start",
         align="center",
         gap=3,
-    )
+    ).style({"min-height": "110px"})
     return (status,)
 
 
@@ -1324,42 +944,14 @@ def _(mo):
     return (code_note,)
 
 
-@app.cell
-def _(PHASES, core_done, init_done, mo, nav, set_phase):
-    # Back / Next buttons at the bottom of the page. Next unlocks when the current phase is complete.
-    _i = PHASES.index(nav.value)
-    _unlocked = [init_done, core_done, False][_i]
-    _items = []
-    if _i > 0:
-        _items.append(mo.ui.button(label=f"Back to {PHASES[_i - 1]}", on_click=lambda _, t=PHASES[_i - 1]: set_phase(t)))
-    if _i < len(PHASES) - 1:
-        _items.append(
-            mo.ui.button(
-                label=f"Next: {PHASES[_i + 1]}",
-                kind="success",
-                disabled=not _unlocked,
-                on_click=lambda _, t=PHASES[_i + 1]: set_phase(t),
-            )
-        )
-        if not _unlocked:
-            _items.append(
-                mo.md(
-                    "_Record all 6 initial distances to continue._"
-                    if _i == 0
-                    else "_Spend the 12-experiment budget and record every distance to continue._"
-                )
-            )
-    bottom_nav = mo.vstack([mo.md("---"), mo.hstack(_items, justify="start", align="center", gap=2)])
-    return (bottom_nav,)
+# ─────────────────────────────────────────────────────────────────────────────
+# The page. Every block below is its own cell, so changing one step redraws only that step
+# and the rest of the page stays exactly where it is.
+# ─────────────────────────────────────────────────────────────────────────────
 
 
 @app.cell
-def _(bottom_nav, code_note, loop_figure, mo, nav, status, view_confirm, view_guided, view_init):
-    _views = {
-        "1. Initializing": view_init,
-        "2. Model-guided runs": view_guided,
-        "3. Confirmation runs": view_confirm,
-    }
+def _(code_note, loop_figure, mo):
     mo.vstack(
         [
             mo.md(
@@ -1371,12 +963,514 @@ def _(bottom_nav, code_note, loop_figure, mo, nav, status, view_confirm, view_gu
                 "**12 experiments**. " + code_note
             ),
             mo.accordion({"Where this sits in the autonomous science loop": loop_figure}),
-            status,
-            nav,
-            _views[nav.value],
-            bottom_nav,
         ]
     )
+    return
+
+
+@app.cell
+def _(status):
+    status
+    return
+
+
+@app.cell
+def _(mo, nav, show_fn, show_py):
+    mo.vstack([nav, mo.hstack([show_py, show_fn], justify="start", gap=2)], gap=1)
+    return
+
+
+# ── Phase 1: initializing ───────────────────────────────────────────────────
+
+
+@app.cell
+def _(PHASES, mo, nav):
+    mo.md("### Initializing: defining the model") if nav.value == PHASES[0] else None
+    return
+
+
+@app.cell
+def _(FACTORSET_SOURCE, PHASES, mo, nav, step_card):
+    step_card(
+        1,
+        "Define the problem and the factors",
+        [
+            mo.md(
+                "**Problem.** Choose the *projectile*, number of *rubber bands* and *draw angle* that make the ball "
+                "land as close to the target as possible, using only 12 experiments.\n\n"
+                "**Model.** A Gaussian process relates those three factors to the distance from the target. Before any "
+                "data exist it is uninformative: every setting is equally uncertain. It has to be trained, and training "
+                "needs data."
+            )
+        ],
+        code="""
+factors = FactorSet()
+factors.add_categorical(name="projectile", levels=["pingpong", "whiffle"])
+factors.add_continuous(name="draw_angle", minimum=20, maximum=120)
+factors.add_ordinal(name="rubber_bands", levels=[1, 2, 3])
+""",
+        functions=(FACTORSET_SOURCE,),
+    ) if nav.value == PHASES[0] else None
+    return
+
+
+@app.cell
+def _(PHASES, create_design, design_tabs, latin_hypercube, make_designs, min_distance, mo, nav, seed, step_card, to_settings):
+    step_card(
+        2,
+        "Create and compare initial designs",
+        [
+            mo.md(
+                "With no trained model to plan from, the first 6 experiments are chosen to cover the factor space. "
+                "The **minimum distance** of a design is the smallest distance between any two of its experiments "
+                "(in the scaled factor space); a larger minimum distance means fewer near-duplicate experiments. "
+                "Drag a plot to rotate it."
+            ),
+            seed,
+            design_tabs,
+        ],
+        code=f"""
+n = 6
+X_LHS = create_design("LHS", factors, n, seed={seed.value})
+X_maximin = create_design("Maximin", factors, n, seed={seed.value})
+X_random = create_design("Random", factors, n, seed={seed.value})
+""",
+        functions=(create_design, make_designs, to_settings, latin_hypercube, min_distance),
+    ) if nav.value == PHASES[0] else None
+    return
+
+
+@app.cell
+def _(PHASES, adopt_button, chosen, choice, mo, nav, step_card):
+    _var = {"LHS": "X_LHS", "Maximin": "X_maximin", "Random": "X_random"}[choice.value]
+    step_card(
+        3,
+        "Choose a design",
+        [
+            choice,
+            mo.md(f"**The 6 experiments of the {choice.value} design**"),
+            mo.ui.table(chosen, selection=None, pagination=False),
+            adopt_button,
+            mo.callout(
+                mo.md(
+                    "Adopting a design **replaces** the lab notebook, so do this once. "
+                    "Then run the experiments as the Level 1 system and record the data in Step 4."
+                ),
+                kind="warn",
+            ),
+        ],
+        code=f"X = {_var}   # the design you chose\nX",
+    ) if nav.value == PHASES[0] else None
+    return
+
+
+@app.cell
+def _(PHASES, mo, nav, nb, pending, pending_box, step_card):
+    if nav.value == PHASES[0]:
+        _ys = []
+        if nb is not None:
+            _d = nb[nb["phase"] == "initial design"]
+            _ys = [float(v) for v in _d.loc[_d["ok"], "dist"]]
+        _box = pending_box if (pending is not None and pending["phase"] == "initial design") else mo.callout(
+            mo.md(
+                "Adopt a design in Step 3 first."
+                if nb is None
+                else "All 6 initial experiments are recorded. Every distance is in the **lab notebook** below, where you can edit it."
+            ),
+            kind="neutral",
+        )
+        _out = step_card(
+            4,
+            "Run the experiments and record the distances",
+            [_box],
+            code=f"""
+# one distance from the target for each experiment of X, in order (from your lab notebook)
+y = {_ys}   # {len(_ys)} of 6 recorded
+""",
+        )
+    else:
+        _out = None
+    _out
+    return
+
+
+@app.cell
+def _(PHASES, encode, fit_gp, init_done, mo, nav, nb, step_card, train_model):
+    if nav.value == PHASES[0]:
+        if nb is None or not init_done:
+            _out = step_card(
+                5,
+                "Train the model",
+                [mo.callout(mo.md("This step unlocks when all 6 initial distances are recorded."), kind="neutral")],
+            )
+        else:
+            _d = nb[nb["phase"] == "initial design"]
+            _out = step_card(
+                5,
+                "Train the model",
+                [mo.md("All 6 distances are recorded, so the Level 2 agent can **train** the Gaussian Process on them.")],
+                code=f"""
+X = pd.DataFrame({{
+    "projectile":   {list(_d["projectile"])},
+    "draw_angle":   {[int(v) for v in _d["draw_angle"]]},
+    "rubber_bands": {[int(v) for v in _d["rubber_bands"]]},
+}})
+y = {[float(v) for v in _d["dist"]]}
+
+gp = train_model(X, y, factors)
+""",
+                functions=(train_model, fit_gp, encode),
+            )
+    else:
+        _out = None
+    _out
+    return
+
+
+# ── Phase 2: model-guided runs ──────────────────────────────────────────────
+
+
+@app.cell
+def _(PHASES, init_done, mo, nav, nb):
+    if nav.value == PHASES[1]:
+        _out = mo.vstack(
+            [
+                mo.md(
+                    r"""
+                    ### Model-guided runs: training, planning, experimental design
+
+                    The Level 2 agent **trains** the model on all the processed data in the lab notebook, then **plans**: a policy
+                    scores every possible experiment and the highest-scoring one becomes the next entry in the experimental design.
+                    You execute it as the Level 1 system and return the data, and the loop repeats until the budget of
+                    12 experiments is spent.
+                    """
+                ),
+                mo.md("")
+                if (nb is not None and init_done)
+                else mo.callout(
+                    mo.md("The model can be trained once all 6 initial experiments have recorded distances (see **1. Initializing**)."),
+                    kind="neutral",
+                ),
+            ]
+        )
+    else:
+        _out = None
+    _out
+    return
+
+
+@app.cell
+def _(PHASES, encode, heat_fig, init_done, mo, nav, nb, policy, score_grid, step_card):
+    _blurbs = {
+        "Exploitation": "Proposes the setting the model *predicts* will land closest to the target. Effective once the model is good, but it can get stuck near what it already knows.",
+        "Exploration": "Proposes the setting the model is *least certain about*. Effective for learning the whole factor space, but it does not try to hit the target.",
+        "EI": "**Expected improvement** balances both: it favors settings that are predicted to beat the best distance so far, or that are uncertain enough that they might.",
+    }
+    if nav.value == PHASES[1] and nb is not None and init_done:
+        _n = int((nb["ok"] & (nb["phase"] != "confirmation")).sum())
+        _out = step_card(
+            1,
+            "Plot the heat maps",
+            [
+                mo.md(
+                    "The trained model scores every possible experiment. White circles are completed experiments "
+                    "(numbered); the black diamond is the policy's proposal. Choose a policy to see its map."
+                ),
+                policy,
+                mo.callout(mo.md(_blurbs[policy.value]), kind="info"),
+                mo.ui.plotly(heat_fig),
+            ],
+            code=f"""
+# gp is trained on the {_n} experiments recorded so far
+scores = score_grid(gp, y_best=min(y))
+scores["Exploitation"]   # predicted distance for every setting (lower is better)
+scores["Exploration"]    # the model's uncertainty (standard deviation)
+scores["EI"]             # expected improvement over the best distance so far
+""",
+            functions=(score_grid, encode),
+        )
+    else:
+        _out = None
+    _out
+    return
+
+
+@app.cell
+def _(
+    BUDGET,
+    PHASES,
+    custom_card,
+    init_done,
+    mo,
+    n_core,
+    nav,
+    nb,
+    pending,
+    plan_next_experiment,
+    policy,
+    queue_button,
+    remaining,
+    score_grid,
+    step_card,
+    suggestion,
+):
+    if nav.value == PHASES[1] and nb is not None and init_done:
+        if pending is not None and pending["phase"] == "model-guided":
+            _body = [mo.callout(mo.md(f"Experiment {int(pending['experiment'])} was planned. Run it and record its distance in Step 3."), kind="success")]
+        elif pending is not None:
+            _body = [mo.callout(mo.md(f"Experiment {int(pending['experiment'])} still needs data (see its phase tab or the lab notebook)."), kind="warn")]
+        elif n_core >= BUDGET:
+            _body = [mo.callout(mo.md("**The budget of 12 experiments is spent.** Continue with **3. Confirmation runs**."), kind="success")]
+        else:
+            _body = [
+                mo.md(
+                    f"**Proposed experiment {n_core + 1}:** {suggestion['projectile']}, **{suggestion['rubber_bands']}** "
+                    f"rubber band(s), draw angle **{suggestion['draw_angle']}°**. The model predicts a distance of "
+                    f"**{suggestion['mu']:.1f}** (± {suggestion['sd']:.1f}). {remaining} experiment(s) left in the budget."
+                ),
+                queue_button,
+                mo.accordion({"Or override the policy and choose my own experiment": custom_card}),
+            ]
+        _out = step_card(
+            2,
+            "Select a policy and plan the next experiment",
+            _body,
+            code=f"""
+# Iteration {max(n_core - 6, 0) + 1}
+policy = "{policy.value}"   # "Exploitation", "Exploration" or "EI"
+X_new, obj_val = plan_next_experiment(gp, factors, policy)
+X_new     # -> {suggestion["projectile"]}, {suggestion["draw_angle"]} degrees, {suggestion["rubber_bands"]} rubber band(s)
+obj_val   # -> {suggestion["score"]:.3f}
+""",
+            functions=(plan_next_experiment, score_grid),
+        )
+    else:
+        _out = None
+    _out
+    return
+
+
+@app.cell
+def _(PHASES, init_done, mo, nav, nb, pending, pending_box, step_card):
+    if nav.value == PHASES[1] and nb is not None and init_done:
+        _done = nb[nb["ok"] & (nb["phase"] == "model-guided")]
+        if pending is not None and pending["phase"] == "model-guided":
+            _body = [pending_box]
+        else:
+            _body = [mo.callout(mo.md("Add an experiment to the plan in Step 2, then run it on the catapult and record the distance here."), kind="neutral")]
+        _last = (
+            f"y_new = {float(_done['dist'].iloc[-1])}   # experiment {int(_done['experiment'].iloc[-1])}, from your lab notebook"
+            if len(_done)
+            else "y_new = ...   # the distance you measure"
+        )
+        _out = step_card(3, "Run it and record the distance", _body, code=f"# run X_new on the catapult and measure the distance from the target\n{_last}")
+    else:
+        _out = None
+    _out
+    return
+
+
+@app.cell
+def _(PHASES, encode, fit_gp, init_done, mo, nav, nb, step_card, train_model, update_model):
+    if nav.value == PHASES[1] and nb is not None and init_done:
+        _out = step_card(
+            4,
+            "Update the model",
+            [mo.md("Recording a distance retrains the model on every experiment so far, and the loop returns to Step 1.")],
+            code="gp = update_model(gp, X_new, y_new, factors)",
+            functions=(update_model, train_model, fit_gp, encode),
+        )
+    else:
+        _out = None
+    _out
+    return
+
+
+@app.cell
+def _(PHASES, init_done, mo, nav, nb, progress_plot):
+    if nav.value == PHASES[1] and nb is not None and init_done and progress_plot is not None:
+        _out = mo.vstack(
+            [mo.md("#### Progress\nLower is better. The dotted line is the best distance found so far."), mo.ui.plotly(progress_plot)]
+        )
+    else:
+        _out = None
+    _out
+    return
+
+
+# ── Phase 3: confirmation runs ──────────────────────────────────────────────
+
+
+@app.cell
+def _(PHASES, best_settings, mo, nav, nb):
+    if nav.value == PHASES[2]:
+        _out = mo.vstack(
+            [
+                mo.md(
+                    r"""
+                    ### Confirmation runs: verifying
+
+                    Once the budget is spent, the model's best prediction is the **final best experiment**. A model can be wrong,
+                    so we **verify** it: repeat that experiment several times and compare the processed data with what the model
+                    predicted. The spread of the replicates also shows how repeatable the catapult is.
+                    """
+                ),
+                mo.md("")
+                if (nb is not None and best_settings is not None)
+                else mo.callout(mo.md("Confirmation runs become available after the model-guided runs."), kind="neutral"),
+            ]
+        )
+    else:
+        _out = None
+    _out
+    return
+
+
+@app.cell
+def _(BUDGET, PHASES, best_settings, core_done, n_core, nav, nb, plan_next_experiment, mo, step_card):
+    if nav.value == PHASES[2] and nb is not None and best_settings is not None:
+        _p, _a, _b = best_settings
+        _out = step_card(
+            1,
+            "Find the model's best experiment",
+            [
+                mo.md(
+                    ("**Final best experiment:** " if core_done else "**The model's current best experiment:** ")
+                    + f"{_p}, **{_b}** rubber band(s), draw angle **{_a}°**. "
+                    + ("" if core_done else f"_(Tentative: {BUDGET - n_core} experiment(s) are still left in the budget.)_")
+                )
+            ],
+            code=f"""
+policy = "Exploitation"
+X_best, obj_val = plan_next_experiment(gp, factors, policy)
+X_best   # -> {_p}, {_a} degrees, {_b} rubber band(s)
+""",
+            functions=(plan_next_experiment,),
+        )
+    else:
+        _out = None
+    _out
+    return
+
+
+@app.cell
+def _(N_CONFIRM, PHASES, best_settings, confirm_button, core_done, mo, nav, nb, pending, pending_box, step_card):
+    if nav.value == PHASES[2] and nb is not None and best_settings is not None:
+        _y = [float(v) for v in nb.loc[(nb["phase"] == "confirmation") & nb["ok"], "dist"]]
+        if not core_done:
+            _body = [mo.callout(mo.md("Confirmation runs unlock when all 12 experiments of the first two phases have recorded distances."), kind="neutral")]
+        else:
+            _body = [confirm_button]
+            if pending is not None and pending["phase"] == "confirmation":
+                _body.append(pending_box)
+        _out = step_card(
+            2,
+            f"Perform the best experiment {N_CONFIRM} times and record the distances",
+            _body,
+            code=f"""
+# run X_best {N_CONFIRM} times on the catapult and record each distance
+y_best = {_y}   # {len(_y)} of {N_CONFIRM} recorded
+""",
+        )
+    else:
+        _out = None
+    _out
+    return
+
+
+@app.cell
+def _(COLUMNS, N_CONFIRM, PHASES, best_settings, gp, mo, nav, nb, np, predict_point, step_card):
+    if nav.value == PHASES[2] and nb is not None and best_settings is not None:
+        _p, _a, _b = best_settings
+        _conf = nb[(nb["phase"] == "confirmation") & nb["ok"]]
+        _y = [float(v) for v in _conf["dist"]]
+        _body = [mo.callout(mo.md("Record the confirmation runs in Step 2 first."), kind="neutral")]
+        if len(_conf):
+            _m = float(_conf["dist"].mean())
+            _s = float(_conf["dist"].std(ddof=1)) if len(_conf) > 1 else float("nan")
+            _mu, _sd = predict_point(gp, _p, _a, _b)
+            _verdict = (
+                "within the model's uncertainty, so the model is verified"
+                if abs(_m - _mu) <= 2 * max(_sd, 1e-9) + (_s if _s == _s else 0)
+                else "outside the model's uncertainty, so the model has not been verified"
+            )
+            _report = (
+                "# Catapult activity report\n\n"
+                f"Final best experiment: {_p}, {_b} rubber band(s), draw angle {_a} degrees.\n\n"
+                f"Model prediction: {_mu:.1f} (+/- {_sd:.1f})\n\n"
+                f"Confirmation runs ({len(_conf)}): " + ", ".join(f"{v:.1f}" for v in _conf["dist"])
+                + f"\n\nMean: {_m:.1f}"
+                + (f"\n\nStandard deviation: {_s:.1f}" if len(_conf) > 1 else "")
+                + "\n\n## Lab notebook (CSV)\n\n```\n"
+                + nb[COLUMNS].to_csv(index=False)
+                + "```\n"
+            )
+            _body = [
+                mo.md(
+                    f"**{len(_conf)} of {N_CONFIRM} confirmation runs recorded.**  \n"
+                    f"Mean distance from the target: **{_m:.1f}**"
+                    + (f", standard deviation: **{_s:.1f}**" if len(_conf) > 1 else "")
+                    + f".  \nThe model predicted **{_mu:.1f}** (± {_sd:.1f}); the measured mean is {_verdict}."
+                ),
+                mo.download(data=_report.encode(), filename="catapult_report.md", mimetype="text/markdown", label="Download report (.md)"),
+            ]
+        _out = step_card(
+            3,
+            "Calculate the mean and standard deviation",
+            _body,
+            code=f"""
+np.mean(y_best)          # -> {f"{float(np.mean(_y)):.1f}" if _y else "n/a"}
+np.std(y_best, ddof=1)   # -> {f"{float(np.std(_y, ddof=1)):.1f}" if len(_y) > 1 else "n/a"}
+""",
+        )
+    else:
+        _out = None
+    _out
+    return
+
+
+@app.cell
+def _(PHASES, mo, nav, nb, progress_plot):
+    if nav.value == PHASES[2] and nb is not None and progress_plot is not None:
+        _out = mo.vstack([mo.md("#### Progress\nLower is better."), mo.ui.plotly(progress_plot)])
+    else:
+        _out = None
+    _out
+    return
+
+
+# ── Below every phase: the lab notebook, then Back / Next ──────────────────
+
+
+@app.cell
+def _(notebook_panel):
+    notebook_panel
+    return
+
+
+@app.cell
+def _(PHASES, back_btn, core_done, init_done, mo, nav, next_btn):
+    # Back / Next buttons at the bottom of the page. Next unlocks when the current phase is complete.
+    _i = PHASES.index(nav.value)
+    _unlocked = [init_done, core_done, False][_i]
+    _items = []
+    if _i > 0:
+        _items.append(back_btn)
+    if _i < len(PHASES) - 1:
+        if _unlocked:
+            _items.append(next_btn)
+        else:
+            _items.append(
+                mo.md(
+                    f"**Next: {PHASES[_i + 1]}** is locked. "
+                    + (
+                        "Record all 6 initial distances to continue."
+                        if _i == 0
+                        else "Spend the 12-experiment budget and record every distance to continue."
+                    )
+                )
+            )
+    mo.vstack([mo.md("---"), mo.hstack(_items, justify="start", align="center", gap=2)])
     return
 
 

@@ -16,8 +16,11 @@ experiments and measured distances, saved and restored as CSV) is available in e
    experiment (or your own), a progress plot, and a box to record each measurement.
 3. **Confirmation runs**: verify the model's best experiment with 3 replicates (mean and SD).
 
-Every step has a **Show the code for this step** panel: the same calls as the original notebook (`create_design`,
-`train_model`, `plan_next_experiment`, `update_model`) filled in with your real values, plus the source of the functions behind them.
+Each phase is a column of numbered step cards. Two switches under the phase tabs, **Show the Python for each step** and
+**Include the functions each step calls**, reveal the same calls as the original notebook (`create_design`, `train_model`,
+`plan_next_experiment`, `update_model`) with your real values filled in, inside the matching card. Each step is its own
+cell, so interacting with one step only refreshes that step and the page does not jump. Back / Next buttons at the
+bottom move between phases once the current phase is complete.
 
 A **virtual catapult** (simulated physics + noise) is built in for practice, demos, or when the hardware
 isn't available. The real catapult just replaces it by typing in measured distances.
