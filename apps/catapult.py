@@ -934,16 +934,6 @@ def _(mo):
     return (loop_figure,)
 
 
-@app.cell
-def _(mo):
-    # Where to see the code: a link on the published site, a command when running locally.
-    if type(mo.notebook_location()).__name__ == "URLPath":
-        code_note = "Want to see the code? Open the [editable version](./edit/) in a new tab."
-    else:
-        code_note = "Want to see the code? Run `marimo edit apps/catapult.py`, or open the editable version on the published site."
-    return (code_note,)
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # The page. Every block below is its own cell, so changing one step redraws only that step
 # and the rest of the page stays exactly where it is.
@@ -951,7 +941,7 @@ def _(mo):
 
 
 @app.cell
-def _(code_note, loop_figure, mo):
+def _(loop_figure, mo):
     mo.vstack(
         [
             mo.md(
@@ -960,7 +950,8 @@ def _(code_note, loop_figure, mo):
                 "experiment, and hands the experimental design to a Level 1 system. **You are the Level 1 system**: you "
                 "schedule, compile and run each experiment on the catapult, process the raw measurement into a distance from "
                 "the target, and return that data to the agent. The goal is to find the best catapult settings in only "
-                "**12 experiments**. " + code_note
+                "**12 experiments**. The code for this activity is in the "
+                "[PyAutoSci library on GitHub](https://github.com/pauljensen/PyAutoSci)."
             ),
             mo.accordion({"Where this sits in the autonomous science loop": loop_figure}),
         ]
@@ -1349,7 +1340,7 @@ def _(PHASES, best_settings, mo, nav, nb):
                     r"""
                     ### Confirmation runs: verifying
 
-                    Once the budget is spent, the model's best prediction is the **final best experiment**. A model can be wrong,
+                    Once the budget is spent, we stop exploring and **exploit** the model: its best prediction is the **final best experiment**. A model can be wrong,
                     so we **verify** it: repeat that experiment several times and compare the processed data with what the model
                     predicted. The spread of the replicates also shows how repeatable the catapult is.
                     """
@@ -1373,6 +1364,11 @@ def _(BUDGET, PHASES, best_settings, core_done, n_core, nav, nb, plan_next_exper
             1,
             "Find the model's best experiment",
             [
+                mo.md(
+                    "During the model-guided runs the policy could also explore. Here we only **exploit**: the model scores every "
+                    "possible experiment and we take the one with the **lowest predicted distance from the target**, with no "
+                    "reward for exploring uncertain settings (the *Exploitation* policy)."
+                ),
                 mo.md(
                     ("**Final best experiment:** " if core_done else "**The model's current best experiment:** ")
                     + f"{_p}, **{_b}** rubber band(s), draw angle **{_a}°**. "
