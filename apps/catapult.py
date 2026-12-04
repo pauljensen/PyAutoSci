@@ -207,9 +207,21 @@ def _(mo):
         label="**Policy used for planning the next experiment**",
     )
     confirm_reset = mo.ui.checkbox(label="Yes, erase my notebook")
-    # The phase selector is created once (it has no dependencies) so it never resets while the page updates.
-    nav = mo.ui.tabs({name: mo.md("") for name in ["1. Initializing", "2. Model-guided runs", "3. Confirmation runs"]})
-    return choice, confirm_reset, nav, policy, seed
+    return choice, confirm_reset, policy, seed
+
+
+@app.cell
+def _(mo):
+    PHASES = ["1. Initializing", "2. Model-guided runs", "3. Confirmation runs"]
+    get_phase, set_phase = mo.state(PHASES[0])  # lets the Next / Back buttons change the phase tab
+    return PHASES, get_phase, set_phase
+
+
+@app.cell
+def _(PHASES, get_phase, mo, set_phase):
+    # The phase selector only rebuilds when the phase itself changes, so it keeps its place while the page updates.
+    nav = mo.ui.tabs({name: mo.md("") for name in PHASES}, value=get_phase(), on_change=set_phase)
+    return (nav,)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1045,7 +1057,36 @@ def _(mo):
 
 
 @app.cell
-def _(code_note, loop_figure, mo, nav, status, view_confirm, view_guided, view_init):
+def _(PHASES, core_done, init_done, mo, nav, set_phase):
+    # Back / Next buttons at the bottom of the page. Next unlocks when the current phase is complete.
+    _i = PHASES.index(nav.value)
+    _unlocked = [init_done, core_done, False][_i]
+    _items = []
+    if _i > 0:
+        _items.append(mo.ui.button(label=f"Back to {PHASES[_i - 1]}", on_click=lambda _, t=PHASES[_i - 1]: set_phase(t)))
+    if _i < len(PHASES) - 1:
+        _items.append(
+            mo.ui.button(
+                label=f"Next: {PHASES[_i + 1]}",
+                kind="success",
+                disabled=not _unlocked,
+                on_click=lambda _, t=PHASES[_i + 1]: set_phase(t),
+            )
+        )
+        if not _unlocked:
+            _items.append(
+                mo.md(
+                    "_Record all 6 initial distances to continue._"
+                    if _i == 0
+                    else "_Spend the 12-experiment budget and record every distance to continue._"
+                )
+            )
+    bottom_nav = mo.vstack([mo.md("---"), mo.hstack(_items, justify="start", align="center", gap=2)])
+    return (bottom_nav,)
+
+
+@app.cell
+def _(bottom_nav, code_note, loop_figure, mo, nav, status, view_confirm, view_guided, view_init):
     _views = {
         "1. Initializing": view_init,
         "2. Model-guided runs": view_guided,
@@ -1065,6 +1106,7 @@ def _(code_note, loop_figure, mo, nav, status, view_confirm, view_guided, view_i
             status,
             nav,
             _views[nav.value],
+            bottom_nav,
         ]
     )
     return
