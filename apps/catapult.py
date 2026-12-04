@@ -1160,6 +1160,45 @@ def _(PHASES, init_done, mo, nav, nb):
 
 
 @app.cell
+def _(BUDGET, N_INITIAL, PHASES, core_done, init_done, mo, nav, nb, next_btn, pending):
+    # Loop tracker: makes it explicit that Steps 1-4 repeat once per model-guided experiment, and says what to do after the last one.
+    if nav.value == PHASES[1] and nb is not None and init_done:
+        _total = BUDGET - N_INITIAL
+        _done = int((nb["ok"] & (nb["phase"] == "model-guided")).sum())
+        _stages = ["Step 1-2: train and plan", "Step 3: run and record", "Step 4: update model"]
+        if core_done:
+            _out = mo.callout(
+                mo.vstack(
+                    [
+                        mo.md(
+                            f"**The loop is finished: all {_total} model-guided experiments are recorded ({BUDGET} of {BUDGET} in the budget).** "
+                            "There is nothing left to plan. Move on to the confirmation runs to verify the model's best experiment."
+                        ),
+                        mo.hstack([next_btn], justify="start"),
+                    ]
+                ),
+                kind="success",
+            )
+        else:
+            _has_pending = pending is not None and pending["phase"] == "model-guided"
+            _now = _stages[1] if _has_pending else _stages[0]
+            _chips = "  \u2192  ".join(f"**{x}**" if x == _now else x for x in _stages)
+            _out = mo.callout(
+                mo.md(
+                    f"**Loop {_done + 1} of {_total}.** Steps 1-4 below repeat once for each of the {_total} model-guided experiments, "
+                    f"so you will return to Step 1 after every recorded distance. After loop {_total} this page will tell you to continue to the confirmation runs.\n\n"
+                    f"{_chips}\n\n"
+                    f"You are here: **{_now}**."
+                ),
+                kind="info",
+            )
+    else:
+        _out = None
+    _out
+    return
+
+
+@app.cell
 def _(PHASES, encode, heat_fig, init_done, mo, nav, nb, policy, score_grid, step_card):
     _blurbs = {
         "Exploitation": "Proposes the setting the model *predicts* will land closest to the target. Effective once the model is good, but it can get stuck near what it already knows.",
