@@ -16,6 +16,9 @@ experiments and measured distances, saved and restored as CSV) is available in e
    experiment (or your own), a progress plot, and a box to record each measurement.
 3. **Confirmation runs**: verify the model's best experiment with 3 replicates (mean and SD).
 
+Every step has a **Show the code for this step** panel: the same calls as the original notebook (`create_design`,
+`train_model`, `plan_next_experiment`, `update_model`) filled in with your real values, plus the source of the functions behind them.
+
 A **virtual catapult** (simulated physics + noise) is built in for practice, demos, or when the hardware
 isn't available. The real catapult just replaces it by typing in measured distances.
 

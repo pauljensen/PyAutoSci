@@ -23,7 +23,9 @@ app = marimo.App(width="full", app_title="Catapult: Automated Science")
 
 @app.cell(hide_code=True)
 def _():
+    import inspect
     import io
+    import textwrap
     import warnings
 
     import marimo as mo
@@ -40,12 +42,14 @@ def _():
         GaussianProcessRegressor,
         RBF,
         go,
+        inspect,
         io,
         make_subplots,
         mo,
         norm,
         np,
         pd,
+        textwrap,
         warnings,
     )
 
@@ -65,18 +69,55 @@ def _():
 
 
 @app.cell
+def _(ANGLES, BANDS, PROJECTILES):
+    class FactorSet:
+        """The factors we can change on the catapult."""
+
+        def __init__(self):
+            self.factors = []
+
+        def add_continuous(self, name, minimum, maximum):
+            self.factors.insert(0, [name, [minimum, maximum], "Continuous"])
+
+        def add_ordinal(self, name, levels):
+            self.factors.append([name, levels, "Ordinal"])
+
+        def add_categorical(self, name, levels):
+            self.factors.append([name, levels, "Categorical"])
+
+    factors = FactorSet()
+    factors.add_categorical(name="projectile", levels=PROJECTILES)
+    factors.add_continuous(name="draw_angle", minimum=ANGLES[0], maximum=ANGLES[-1])
+    factors.add_ordinal(name="rubber_bands", levels=BANDS)
+    FACTORSET_SOURCE = """class FactorSet:
+    def __init__(self):
+        self.factors = []
+
+    def add_continuous(self, name, minimum, maximum):
+        self.factors.insert(0, [name, [minimum, maximum], "Continuous"])
+
+    def add_ordinal(self, name, levels):
+        self.factors.append([name, levels, "Ordinal"])
+
+    def add_categorical(self, name, levels):
+        self.factors.append([name, levels, "Categorical"])
+"""
+    return FACTORSET_SOURCE, FactorSet, factors
+
+
+@app.cell
 def _(ANGLES, BANDS, N_INITIAL, PROJECTILES, np, pd):
     # ── Initial designs ──────────────────────────────────────────────────────
     # Each design is a set of points in the unit cube, then mapped to real settings.
 
-    def _to_settings(u):
+    def to_settings(u):
         """Unit-cube points (angle, bands, projectile) -> real catapult settings."""
         angle = np.round(ANGLES[0] + u[:, 0] * (ANGLES[-1] - ANGLES[0])).astype(int)
         bands = [BANDS[min(int(v * len(BANDS)), len(BANDS) - 1)] for v in u[:, 1]]
         proj = [PROJECTILES[min(int(v * len(PROJECTILES)), len(PROJECTILES) - 1)] for v in u[:, 2]]
         return pd.DataFrame({"projectile": proj, "draw_angle": angle, "rubber_bands": bands})
 
-    def _latin_hypercube(rng, n, d):
+    def latin_hypercube(rng, n, d):
         """One point in each of n strata per dimension, randomly paired across dimensions."""
         strata = np.column_stack([rng.permutation(n) for _ in range(d)])
         return (strata + rng.random((n, d))) / n
@@ -95,14 +136,18 @@ def _(ANGLES, BANDS, N_INITIAL, PROJECTILES, np, pd):
 
     def make_designs(seed, n=N_INITIAL):
         rng = np.random.default_rng(seed)
-        lhs = _to_settings(_latin_hypercube(rng, n, 3))
-        random_ = _to_settings(rng.random((n, 3)))
+        lhs = to_settings(latin_hypercube(rng, n, 3))
+        random_ = to_settings(rng.random((n, 3)))
         # Maximin: draw many Latin hypercubes and keep the most spread-out one.
-        candidates = [_to_settings(_latin_hypercube(rng, n, 3)) for _ in range(500)]
+        candidates = [to_settings(latin_hypercube(rng, n, 3)) for _ in range(500)]
         maximin = max(candidates, key=min_distance)
         return {"LHS": lhs, "Maximin": maximin, "Random": random_}
 
-    return make_designs, min_distance
+    def create_design(design, factors, n=N_INITIAL, seed=1):
+        """An initial experimental design ("LHS", "Maximin" or "Random"): n experiments covering the factor space."""
+        return make_designs(seed, n)[design]
+
+    return create_design, latin_hypercube, make_designs, min_distance, to_settings
 
 
 @app.cell
@@ -160,7 +205,25 @@ def _(ANGLES, BANDS, ConstantKernel, GaussianProcessRegressor, PROJECTILES, RBF,
             mu, sd = gp.predict(encode(row), return_std=True)
         return float(mu[0]), float(sd[0])
 
-    return GRID, fit_gp, predict_point, score_grid
+    def train_model(X, y, factors):
+        """Train a Gaussian Process on the experiments X (decoded settings) and their measured distances y."""
+        gp = fit_gp(X, y)
+        gp.X_df_, gp.y_ = X.reset_index(drop=True), np.asarray(y, float)  # remembered so the model can be updated
+        return gp
+
+    def update_model(gp, X_new, y_new, factors):
+        """Add one new experiment and its distance, then retrain on all the data so far."""
+        X_all = pd.concat([gp.X_df_, X_new], ignore_index=True)
+        return train_model(X_all, np.append(gp.y_, y_new), factors)
+
+    def plan_next_experiment(gp, factors, policy):
+        """Score every possible experiment with the policy; return the best one and its score."""
+        scores = score_grid(gp, float(gp.y_.min()))
+        z = scores[policy]
+        k = int(np.argmin(scores["mu"]) if policy == "Exploitation" else np.argmax(scores["ei"] if policy == "EI" else scores["sd"]))
+        return GRID.iloc[[k]].reset_index(drop=True), float(z.ravel()[k])
+
+    return GRID, encode, fit_gp, plan_next_experiment, predict_point, score_grid, train_model, update_model
 
 
 @app.cell
@@ -184,6 +247,26 @@ def _(np):
 def _(mo):
     get_lab, set_lab = mo.state(None)  # the lab notebook (a DataFrame, or None before a design is adopted)
     return get_lab, set_lab
+
+
+@app.cell
+def _(inspect, mo, textwrap):
+    def show_code(call_code, *functions):
+        """An expandable 'Show the code' panel: the calls for this step (with your real values) and the functions behind them."""
+        parts = [mo.md(f"```python\n{call_code.strip()}\n```")]
+        sources = []
+        for f in functions:
+            try:
+                sources.append(f if isinstance(f, str) else textwrap.dedent(inspect.getsource(f)))
+            except (OSError, TypeError):  # source is not available in this environment
+                pass
+        if sources:
+            parts.append(
+                mo.accordion({"Inside the functions this step calls": mo.md("```python\n" + "\n\n".join(sources).strip() + "\n```")})
+            )
+        return mo.accordion({"Show the code for this step": mo.vstack(parts)})
+
+    return (show_code,)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -279,7 +362,30 @@ def _(chosen, choice, mo, set_lab):
 
 
 @app.cell
-def _(adopt_button, chosen, choice, design_tabs, mo, seed):
+def _(FACTORSET_SOURCE, adopt_button, chosen, choice, create_design, design_tabs, latin_hypercube, make_designs, min_distance, mo, seed, show_code, to_settings):
+    _var = {"LHS": "X_LHS", "Maximin": "X_maximin", "Random": "X_random"}[choice.value]
+    _design_code = show_code(
+        f'''
+factors = FactorSet()
+factors.add_categorical(name="projectile", levels=["pingpong", "whiffle"])
+factors.add_continuous(name="draw_angle", minimum=20, maximum=120)
+factors.add_ordinal(name="rubber_bands", levels=[1, 2, 3])
+
+n = 6
+X_LHS = create_design("LHS", factors, n, seed={seed.value})
+X_maximin = create_design("Maximin", factors, n, seed={seed.value})
+X_random = create_design("Random", factors, n, seed={seed.value})
+
+X = {_var}  # the design you chose
+X
+''',
+        FACTORSET_SOURCE,
+        create_design,
+        make_designs,
+        to_settings,
+        latin_hypercube,
+        min_distance,
+    )
     design_section = mo.vstack(
         [
             mo.md(
@@ -303,6 +409,7 @@ def _(adopt_button, chosen, choice, design_tabs, mo, seed):
             choice,
             mo.md(f"**The 6 experiments of the {choice.value} design**"),
             mo.ui.table(chosen, selection=None, pagination=False),
+            _design_code,
             adopt_button,
             mo.callout(
                 mo.md(
@@ -364,7 +471,7 @@ def _(BUDGET, editor, pd):
 
 
 @app.cell
-def _(fit_gp, init_done, nb, score_grid):
+def _(factors, init_done, nb, score_grid, train_model):
     # Training: fit the Gaussian Process to every experiment with a recorded distance.
     if nb is None or not init_done:
         gp = None
@@ -372,7 +479,7 @@ def _(fit_gp, init_done, nb, score_grid):
     else:
         # Confirmation runs verify the model, so they are not used to train it.
         _train = nb[nb["ok"] & (nb["phase"] != "confirmation")]
-        gp = fit_gp(_train, _train["dist"])
+        gp = train_model(_train[["projectile", "draw_angle", "rubber_bands"]], _train["dist"], factors)
         scores = score_grid(gp, float(_train["dist"].min()))
     return gp, scores
 
@@ -610,9 +717,39 @@ def _(dist_form, gp, mo, pending, predict_point, undo_button, virtual_one_button
 
 
 @app.cell
-def _(design_section, mo, notebook_panel, pending, pending_box):
+def _(encode, fit_gp, init_done, mo, nb, show_code, train_model):
+    # Training: the code that turns the first 6 recorded distances into a model.
+    if nb is None or not init_done:
+        code_train = mo.md("")
+    else:
+        _d = nb[nb["phase"] == "initial design"]
+        code_train = mo.vstack(
+            [
+                mo.md("#### Training the model\nAll 6 distances are recorded, so the Level 2 agent can **train** the Gaussian Process."),
+                show_code(
+                    f"""
+X = pd.DataFrame({{
+    "projectile":   {list(_d["projectile"])},
+    "draw_angle":   {[int(v) for v in _d["draw_angle"]]},
+    "rubber_bands": {[int(v) for v in _d["rubber_bands"]]},
+}})
+y = {[float(v) for v in _d["dist"]]}   # distances from your lab notebook
+
+gp = train_model(X, y, factors)
+""",
+                    train_model,
+                    fit_gp,
+                    encode,
+                ),
+            ]
+        )
+    return (code_train,)
+
+
+@app.cell
+def _(code_train, design_section, mo, notebook_panel, pending, pending_box):
     _box = pending_box if (pending is not None and pending["phase"] == "initial design") else mo.md("")
-    view_init = mo.vstack([design_section, _box, notebook_panel])
+    view_init = mo.vstack([design_section, _box, notebook_panel, code_train])
     return (view_init,)
 
 
@@ -700,12 +837,18 @@ def _(ANGLES, BANDS, PROJECTILES, go, make_subplots, nb, np, policy, scores):
 
 
 @app.cell
-def _(ANGLES, BANDS, PROJECTILES, best_idx, gp, predict_point):
-    if gp is None or best_idx is None:
+def _(factors, gp, plan_next_experiment, policy, predict_point):
+    if gp is None:
         suggestion = None
     else:
-        _p, _b, _a = int(best_idx[0]), int(best_idx[1]), int(best_idx[2])
-        suggestion = {"projectile": PROJECTILES[_p], "rubber_bands": BANDS[_b], "draw_angle": ANGLES[_a]}
+        _X_new, _obj_val = plan_next_experiment(gp, factors, policy.value)
+        _r = _X_new.iloc[0]
+        suggestion = {
+            "projectile": _r["projectile"],
+            "rubber_bands": int(_r["rubber_bands"]),
+            "draw_angle": int(_r["draw_angle"]),
+            "score": _obj_val,
+        }
         suggestion["mu"], suggestion["sd"] = predict_point(
             gp, suggestion["projectile"], suggestion["draw_angle"], suggestion["rubber_bands"]
         )
@@ -787,8 +930,38 @@ def _(go, nb, np):
 
 
 @app.cell
+def _(encode, mo, n_core, nb, plan_next_experiment, policy, score_grid, show_code, suggestion, update_model):
+    # Planning: the code for one turn of the Level 2 loop.
+    if nb is None or suggestion is None:
+        code_plan = mo.md("")
+    else:
+        _k = max(n_core - 6, 0) + 1
+        _n = int((nb["ok"] & (nb["phase"] != "confirmation")).sum())
+        code_plan = show_code(
+            f"""
+# Iteration {_k}: gp is trained on the {_n} experiments recorded so far
+policy = "{policy.value}"   # "Exploitation", "Exploration" or "EI"
+X_new, obj_val = plan_next_experiment(gp, factors, policy)
+X_new   # -> {suggestion["projectile"]}, {suggestion["draw_angle"]} degrees, {suggestion["rubber_bands"]} rubber band(s)
+obj_val # -> {suggestion["score"]:.3f}
+
+# ...run X_new on the catapult, then record the distance from the target
+y_new = ...
+
+gp = update_model(gp, X_new, y_new, factors)
+""",
+            plan_next_experiment,
+            score_grid,
+            encode,
+            update_model,
+        )
+    return (code_plan,)
+
+
+@app.cell
 def _(
     BUDGET,
+    code_plan,
     core_done,
     custom_card,
     heat_fig,
@@ -866,6 +1039,7 @@ def _(
                 policy,
                 mo.callout(mo.md(_blurbs[policy.value]), kind="info"),
                 mo.ui.plotly(heat_fig),
+                code_plan,
                 mo.md("#### Progress\nLower is better. The dotted line is the best distance found so far."),
                 mo.ui.plotly(progress_plot),
                 notebook_panel,
@@ -880,12 +1054,13 @@ def _(
 
 
 @app.cell
-def _(GRID, scores):
+def _(factors, gp, plan_next_experiment):
     # The model's best guess: the setting with the lowest predicted distance.
-    if scores is None:
+    if gp is None:
         best_settings = None
     else:
-        _r = GRID.iloc[int(scores["mu"].argmin())]
+        _X, _ = plan_next_experiment(gp, factors, "Exploitation")
+        _r = _X.iloc[0]
         best_settings = (_r["projectile"], int(_r["draw_angle"]), int(_r["rubber_bands"]))
     return (best_settings,)
 
@@ -915,10 +1090,13 @@ def _(
     n_core,
     nb,
     notebook_panel,
+    np,
     pending,
     pending_box,
+    plan_next_experiment,
     predict_point,
     progress_plot,
+    show_code,
 ):
     _intro = mo.md(
         r"""
@@ -991,6 +1169,24 @@ def _(
             )
             _parts.append(
                 mo.download(data=_report.encode(), filename="catapult_report.md", mimetype="text/markdown", label="Download report (.md)")
+            )
+        if core_done:
+            _y = [float(v) for v in _conf["dist"]]
+            _parts.append(
+                show_code(
+                    f"""
+policy = "Exploitation"
+X_best, obj_val = plan_next_experiment(gp, factors, policy)
+X_best   # -> {_p}, {_a} degrees, {_b} rubber band(s)
+
+# ...run X_best {N_CONFIRM} times on the catapult and record each distance
+y_best = {_y if _y else "[]"}
+
+np.mean(y_best)          # -> {f"{float(np.mean(_y)):.1f}" if _y else "n/a"}
+np.std(y_best, ddof=1)   # -> {f"{float(np.std(_y, ddof=1)):.1f}" if len(_y) > 1 else "n/a"}
+""",
+                    plan_next_experiment,
+                )
             )
         if progress_plot is not None:
             _parts += [mo.md("#### Progress\nLower is better."), mo.ui.plotly(progress_plot)]
