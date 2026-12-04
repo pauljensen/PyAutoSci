@@ -14,7 +14,7 @@ experiments and measured distances, saved and restored as CSV) is available in e
    size of the space-filling design and the number of model-guided experiments, then compare LHS / Maximin / Random
    designs (scored by minimum distance). The factors and budget are fixed once a design is adopted, and are saved
    with the downloaded notebook so an uploaded notebook restores them. The virtual catapult only responds to
-   `projectile`, `draw_angle` and `rubber_bands`.
+   `projectile`, `draw_angle`, `rubber_bands` and (optionally, add it as an ordinal factor with levels 0, 15, ..., 75) `release_angle`.
 2. **Model-guided runs**: heatmaps for the Exploitation / Exploration / Expected improvement policies, the proposed
    experiment (or your own), a progress plot, and a box to record each measurement.
 3. **Confirmation runs**: verify the model's best experiment with 3 replicates (mean and SD).

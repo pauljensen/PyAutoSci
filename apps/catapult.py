@@ -355,14 +355,15 @@ def _(np):
     # ── A virtual catapult (for practice, demos, or when the hardware is unavailable) ──
     # A made-up physics model with noise. The real catapult replaces this entirely.
     TARGET = 180  # cm
-    VIRTUAL_DEFAULTS = {"projectile": "pingpong", "draw_angle": 70, "rubber_bands": 2}  # used when a factor is removed
+    VIRTUAL_DEFAULTS = {"projectile": "pingpong", "draw_angle": 70, "rubber_bands": 2, "release_angle": 45}  # used when a factor is not varied
 
     def virtual_catapult(settings, experiment):
-        """Distance from the target for one experiment. Only these three factors affect the simulation."""
+        """Distance from the target for one experiment. Only these four factors affect the simulation."""
         s = VIRTUAL_DEFAULTS | {k: v for k, v in dict(settings).items() if k in VIRTUAL_DEFAULTS}
         speed = {"pingpong": 1.0, "whiffle": 0.75}.get(s["projectile"], 0.9)
         energy = float(s["rubber_bands"]) * float(s["draw_angle"]) / 100
         landing = speed * 120 * energy**0.8 * (1 - 0.25 * ((float(s["draw_angle"]) - 80) / 60) ** 2)
+        landing *= np.sin(np.radians(2 * float(s["release_angle"])))  # range of a projectile launched at this angle (45 = longest)
         landing += np.random.default_rng(1000 + int(experiment)).normal(0, 6)  # measurement noise
         return round(abs(landing - TARGET), 1)  # distance from the target
 
@@ -1151,11 +1152,11 @@ def _(
     if nav.value == PHASES[0]:
         _known = list(VIRTUAL_DEFAULTS)
         _extra = [n for n in fnames if n not in _known]
-        _gone = [n for n in _known if n not in fnames]
+        _gone = [n for n in _known if n not in fnames and n != "release_angle"]  # release_angle is optional
         _virtual = (
             mo.callout(
                 mo.md(
-                    "**Virtual catapult.** It only responds to `projectile`, `draw_angle` and `rubber_bands`. "
+                    "**Virtual catapult.** It only responds to `projectile`, `draw_angle`, `rubber_bands` and `release_angle`. "
                     + (f"Added factors ({', '.join(_extra)}) have no effect on it. " if _extra else "")
                     + (f"Removed factors are held fixed ({', '.join(f'{n} = {VIRTUAL_DEFAULTS[n]}' for n in _gone)}). " if _gone else "")
                     + "A real catapult responds to every factor you set."
@@ -1186,7 +1187,8 @@ def _(
                     "**Screening: which factors are worth varying?** Each row is a factor. Edit a row, add one with **New row**, "
                     "or delete one. Fewer factors make a smaller space to search; a removed factor is simply held fixed.  \n"
                     "`type` is *Continuous* (give `min` and `max`), *Ordinal* (numeric `levels`, such as `1, 2, 3`) or "
-                    "*Categorical* (named `levels`, such as `pingpong, whiffle`)."
+                    "*Categorical* (named `levels`, such as `pingpong, whiffle`).  \n"
+                    "To study the **release angle**, add a row: `release_angle`, *Ordinal*, levels `0, 15, 30, 45, 60, 75`."
                 ),
                 factor_editor,
                 mo.callout(mo.md("  \n".join(errors)), kind="danger") if errors else mo.md(""),
