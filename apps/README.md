@@ -5,13 +5,16 @@ Browser-based versions of the PyAutoSci activities, written as [Marimo](https://
 
 ## `catapult.py`
 
-Guided experimentation with a Gaussian Process model and a 12-experiment budget. It covers the Level 2 loop of the
+Guided experimentation with a Gaussian Process model (12 experiments by default). It covers the Level 2 loop of the
 autonomous-science framework (training, planning, experimental design); the student plays the Level 1 system that
 executes each experiment and returns the data. The page has three phases, and the **lab notebook** (an editable table of
 experiments and measured distances, saved and restored as CSV) is available in every one:
 
-1. **Initializing**: defining the problem and model, then comparing LHS / Maximin / Random experimental designs
-   (scored by minimum distance) in rotatable 3D plots.
+1. **Screening and initializing**: screen the factors (add, remove or edit them in a table; 2 to 5 factors), set the
+   size of the space-filling design and the number of model-guided experiments, then compare LHS / Maximin / Random
+   designs (scored by minimum distance). The factors and budget are fixed once a design is adopted, and are saved
+   with the downloaded notebook so an uploaded notebook restores them. The virtual catapult only responds to
+   `projectile`, `draw_angle` and `rubber_bands`.
 2. **Model-guided runs**: heatmaps for the Exploitation / Exploration / Expected improvement policies, the proposed
    experiment (or your own), a progress plot, and a box to record each measurement.
 3. **Confirmation runs**: verify the model's best experiment with 3 replicates (mean and SD).
