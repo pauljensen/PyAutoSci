@@ -473,7 +473,88 @@ def _(PHASES, get_phase, mo, set_phase):
 
 
 @app.cell
-def _(N_INITIAL, choice, factors, fnames, go, make_designs, min_distance, mo, np, pd, seed, valid):
+def _(go, make_subplots, np):
+    # ── Farplot: a factor-and-response plot (after jensenlab/pyfarplot) ──────
+    # Each column is one treatment (a unique combination of factor settings). The response is plotted above, and
+    # reading down a column shows the settings that produced it. Repeats of a treatment are stacked in one column.
+
+    def farplot(df, factors, response=None, phase=None, title=""):
+        """Plot designs (no response) or results (with a response column). Sorted best-first when there is a response."""
+        names = [f[0] for f in factors.factors]
+        d = df.reset_index(drop=True)
+        key = d[names].astype(str).agg("|".join, axis=1)
+        groups = {}
+        for i, k in enumerate(key):
+            groups.setdefault(k, []).append(i)
+        cols = list(groups.values())
+        if response is not None:
+            cols.sort(key=lambda idx: float(np.mean(d.loc[idx, response])))
+        n = len(cols)
+        z, text, hover = [], [], []
+        for name, levels, kind in factors.factors:
+            if kind == "Continuous":
+                unit = (d[name].astype(float) - levels[0]) / (levels[1] - levels[0])
+            else:
+                unit = d[name].map({v: j / (len(levels) - 1) for j, v in enumerate(levels)})
+            z.append([float(unit[idx[0]]) for idx in cols])
+            vals = [d.loc[idx[0], name] for idx in cols]
+            text.append([f"{v:g}" if isinstance(v, (int, float, np.integer, np.floating)) else str(v) for v in vals])
+            hover.append(
+                [f"{name}: {t}<br>experiment {', '.join(str(int(d.loc[i, 'experiment'])) for i in idx)}" for t, idx in zip(text[-1], cols)]
+            )
+        rows = 2 if response is not None else 1
+        fig = make_subplots(
+            rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.03,
+            row_heights=[0.4, 0.6] if rows == 2 else [1.0],
+        )
+        grid_row = rows
+        if response is not None:
+            col_of = {i: c for c, idx in enumerate(cols) for i in idx}
+            phases = d[phase] if phase is not None else ["experiment"] * len(d)
+            for ph in dict.fromkeys(phases):
+                sel = [i for i in range(len(d)) if phases[i] == ph]
+                fig.add_trace(
+                    go.Scatter(
+                        x=[col_of[i] for i in sel], y=d.loc[sel, response], mode="markers", name=str(ph), marker=dict(size=10),
+                        customdata=[int(d.loc[i, "experiment"]) for i in sel],
+                        hovertemplate="experiment %{customdata}: %{y}<extra></extra>",
+                    ),
+                    row=1, col=1,
+                )
+            if any(len(idx) > 1 for idx in cols):  # a tick marks the mean of repeated treatments
+                reps = [(c, float(np.mean(d.loc[idx, response]))) for c, idx in enumerate(cols) if len(idx) > 1]
+                fig.add_trace(
+                    go.Scatter(
+                        x=[c for c, _ in reps], y=[m for _, m in reps], mode="markers", name="mean of repeats",
+                        marker=dict(symbol="line-ew", size=18, line=dict(color="black", width=2)),
+                        hovertemplate="mean %{y:.1f}<extra></extra>",
+                    ),
+                    row=1, col=1,
+                )
+            fig.update_yaxes(title_text="distance from target", row=1, col=1)
+        fig.add_trace(
+            go.Heatmap(
+                z=z, x=list(range(n)), y=names, text=text if n <= 24 else None, texttemplate="%{text}" if n <= 24 else None,
+                hovertext=hover, hoverinfo="text", colorscale="Blues", zmin=0, zmax=1.6, showscale=False, xgap=2, ygap=2,
+            ),
+            row=grid_row, col=1,
+        )
+        labels = [", ".join(str(int(d.loc[i, "experiment"])) for i in idx) for idx in cols]
+        fig.update_yaxes(autorange="reversed", row=grid_row, col=1)
+        fig.update_xaxes(tickvals=list(range(n)), ticktext=labels if n <= 24 else None, title_text="experiment (one column per treatment)", row=grid_row, col=1)
+        if response is not None:
+            fig.update_xaxes(showticklabels=False, row=1, col=1)
+        fig.update_layout(
+            height=(300 if response is not None else 120) + 38 * len(names), margin=dict(l=10, r=10, t=40 if title else 10, b=10),
+            title=title or None, legend=dict(orientation="h", y=1.12),
+        )
+        return fig
+
+    return (farplot,)
+
+
+@app.cell
+def _(N_INITIAL, choice, factors, farplot, fnames, go, make_designs, min_distance, mo, np, pd, seed, valid):
     designs = chosen = design_tabs = None
 
     def _plot(name, df):
@@ -498,17 +579,8 @@ def _(N_INITIAL, choice, factors, fnames, go, make_designs, min_distance, mo, np
                 )
             )
             fig.update_layout(scene=dict(xaxis_title=fnames[0], yaxis_title=fnames[1], zaxis_title=fnames[2]))
-        else:  # four or five factors: one line per experiment across a parallel axis for each factor
-            dims = []
-            for fname, levels, kind in factors.factors:
-                if kind == "Continuous":
-                    dims.append(dict(label=fname, values=df[fname], range=levels))
-                else:
-                    dims.append(
-                        dict(label=fname, values=[levels.index(v) for v in df[fname]], range=[0, len(levels) - 1],
-                             tickvals=list(range(len(levels))), ticktext=[str(v) for v in levels])
-                    )
-            fig = go.Figure(go.Parcoords(dimensions=dims, line=dict(color=list(range(n)), colorscale="Blues", showscale=False)))
+        else:  # more than three factors: a farplot, one column per experiment
+            return mo.ui.plotly(farplot(df.assign(experiment=range(1, n + 1)), factors, title=f"{name} design · minimum distance {min_distance(df, factors):.2f}"))
         fig.update_layout(height=420, margin=dict(l=30, r=30, t=40, b=10), title=f"{name} design · minimum distance {min_distance(df, factors):.2f}")
         return mo.ui.plotly(fig)
 
@@ -1005,6 +1077,15 @@ def _(fnames, go, nb, np):
 
     progress_plot = None if (nb is None or not nb["ok"].any()) else _progress_figure()
     return (progress_plot,)
+
+
+@app.cell
+def _(factors, farplot, nb):
+    # With more than three factors the results are also shown as a farplot (best experiments on the left).
+    results_farplot = None
+    if nb is not None and nb["ok"].any() and len(factors.factors) > 3:
+        results_farplot = farplot(nb[nb["ok"]], factors, response="dist", phase="phase")
+    return (results_farplot,)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1568,10 +1649,15 @@ def _(PHASES, encode, fit_gp, init_done, mo, nav, nb, step_card, train_model, up
 
 
 @app.cell
-def _(PHASES, init_done, mo, nav, nb, progress_plot):
+def _(PHASES, init_done, mo, nav, nb, progress_plot, results_farplot):
     if nav.value == PHASES[1] and nb is not None and init_done and progress_plot is not None:
         _out = mo.vstack(
             [mo.md("#### Progress\nLower is better. The dotted line is the best distance found so far."), mo.ui.plotly(progress_plot)]
+            + (
+                [mo.md("#### Results by factor settings (farplot)\nEach column is one treatment, best on the left. Read down a column for its settings."), mo.ui.plotly(results_farplot)]
+                if results_farplot is not None
+                else []
+            )
         )
     else:
         _out = None
@@ -1714,9 +1800,16 @@ np.std(y_best, ddof=1)   # -> {f"{float(np.std(_y, ddof=1)):.1f}" if len(_y) > 1
 
 
 @app.cell
-def _(PHASES, mo, nav, nb, progress_plot):
+def _(PHASES, mo, nav, nb, progress_plot, results_farplot):
     if nav.value == PHASES[2] and nb is not None and progress_plot is not None:
-        _out = mo.vstack([mo.md("#### Progress\nLower is better."), mo.ui.plotly(progress_plot)])
+        _out = mo.vstack(
+            [mo.md("#### Progress\nLower is better."), mo.ui.plotly(progress_plot)]
+            + (
+                [mo.md("#### Results by factor settings (farplot)\nEach column is one treatment, best on the left; repeats are stacked, with a tick at their mean."), mo.ui.plotly(results_farplot)]
+                if results_farplot is not None
+                else []
+            )
+        )
     else:
         _out = None
     _out
