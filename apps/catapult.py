@@ -445,7 +445,8 @@ def _(DEFAULT_TABLE, mo):
 def _(mo):
     PHASES = ["1. Screening and initializing", "2. Model-guided runs", "3. Confirmation runs"]
     get_phase, set_phase = mo.state(PHASES[0])  # lets the Next / Back buttons change the phase tab
-    return PHASES, get_phase, set_phase
+    get_jump, set_jump = mo.state(0)  # counts Back / Next clicks, so the page can scroll back to the top
+    return PHASES, get_jump, get_phase, set_jump, set_phase
 
 
 @app.cell
@@ -457,10 +458,14 @@ def _(PHASES, get_phase, mo, set_phase):
 
 
 @app.cell
-def _(PHASES, get_phase, mo, set_phase):
+def _(PHASES, get_phase, mo, set_jump, set_phase):
     # Stable Back / Next buttons, created once in their own cell (a state setter never reruns the cell that calls it).
     def _step(delta):
-        return lambda _: set_phase(PHASES[min(max(PHASES.index(get_phase()) + delta, 0), len(PHASES) - 1)])
+        def go(_):
+            set_phase(PHASES[min(max(PHASES.index(get_phase()) + delta, 0), len(PHASES) - 1)])
+            set_jump(lambda n: n + 1)
+
+        return go
 
     back_btn = mo.ui.button(label="Back", on_click=_step(-1))
     next_btn = mo.ui.button(label="Next", kind="success", on_click=_step(1))
@@ -1166,6 +1171,17 @@ def _(mo):
 # The page. Every block below is its own cell, so changing one step redraws only that step
 # and the rest of the page stays exactly where it is.
 # ─────────────────────────────────────────────────────────────────────────────
+
+
+@app.cell
+def _(get_jump, mo):
+    # After Back / Next, return to the top of the page (not after choosing a phase tab, which keeps your place).
+    _n = get_jump()
+    mo.Html(
+        "<iframe style='display:none' srcdoc=\"&lt;script&gt;setTimeout(function(){try{var a=parent.document.getElementById('App');if(a)a.scrollTo(0,0);parent.scrollTo(0,0)}catch(e){}},250)&lt;/script&gt;\"></iframe>"
+        f"<!--{_n}-->"
+    ) if _n else None
+    return
 
 
 @app.cell
