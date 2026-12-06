@@ -26,6 +26,8 @@ jobs:
           # Clean student app at /catapult/ and editable (code visible) build at /catapult/edit/
           uvx marimo export html-wasm apps/catapult.py -o _site/catapult --mode run
           uvx marimo export html-wasm apps/catapult.py -o _site/catapult/edit --mode edit
+          # The site root has no page of its own: send visitors to the activity
+          printf '%s\n' '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=catapult/"><title>PyAutoSci</title><a href="catapult/">Open the catapult activity</a>' > _site/index.html
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
