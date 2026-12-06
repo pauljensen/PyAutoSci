@@ -434,7 +434,7 @@ def _(DEFAULT_TABLE, mo):
         value="Expected improvement: balance both",
         label="**Policy used for planning the next experiment**",
     )
-    confirm_reset = mo.ui.checkbox(label="Yes, erase my notebook")
+    confirm_reset = mo.ui.checkbox(label="confirm restart")
     # Two page-wide switches: the Python for every step, and the functions behind it. They stay put while the page updates.
     show_py = mo.ui.switch(label="Show the Python for each step")
     show_fn = mo.ui.switch(label="Include the functions each step calls")
@@ -778,7 +778,7 @@ def _(confirm_reset, default_factors, io, json, mo, pd, set_lab, set_setup):
 
     upload = mo.ui.file(filetypes=[".csv"], kind="button", label="Upload a saved notebook (.csv)", on_change=_on_upload)
     reset_button = mo.ui.button(
-        label="Erase notebook and start over",
+        label="Restart",
         kind="danger",
         disabled=not confirm_reset.value,
         on_click=lambda _: (set_lab(None), set_setup(None)),
@@ -866,7 +866,6 @@ def _(
                             virtual_all_button if editor is not None else mo.md("_Adopt a design first._"),
                         ]
                     ),
-                    "Start over": mo.hstack([confirm_reset, reset_button], justify="start", gap=2),
                 }
             ),
         ]
@@ -1167,6 +1166,23 @@ def _(mo):
 # The page. Every block below is its own cell, so changing one step redraws only that step
 # and the rest of the page stays exactly where it is.
 # ─────────────────────────────────────────────────────────────────────────────
+
+
+@app.cell
+def _(confirm_reset, json, mo, nb, reset_button, setup_spec, COLUMNS):
+    # Always at the top: save your work, or erase it and start over (tick the box first so it cannot happen by accident).
+    _download = (
+        mo.download(
+            data=("# catapult-setup: " + json.dumps(setup_spec) + "\n" + nb[COLUMNS].to_csv(index=False)).encode(),
+            filename="catapult_lab_notebook.csv",
+            mimetype="text/csv",
+            label="Download notebook (.csv)",
+        )
+        if nb is not None
+        else mo.md("<small>The notebook can be downloaded once a design is adopted.</small>")
+    )
+    mo.hstack([_download, mo.md("&nbsp;"), confirm_reset, reset_button], justify="end", align="center", gap=1)
+    return
 
 
 @app.cell
