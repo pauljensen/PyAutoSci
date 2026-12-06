@@ -1307,7 +1307,7 @@ def _(BUDGET, loop_figure, mo):
                 "schedule, compile and run each experiment on the catapult, process the raw measurement into a distance from "
                 "the target, and return that data to the agent. The goal is to find the best catapult settings in only "
                 f"**{BUDGET} experiments**. The code for this activity is in the "
-                "[PyAutoSci library on GitHub](https://github.com/pauljensen/PyAutoSci)."
+                "[PyAutoSci library on GitHub](https://github.com/jensenlab/PyAutoSci)."
             ),
             mo.accordion({"Where this sits in the autonomous science loop": loop_figure}),
         ]
